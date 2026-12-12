@@ -1047,9 +1047,10 @@ await step(
       check(await until(() => notice(page).isVisible()), `${who}: the notice shows`)
       const said = await notice(page).innerText()
       check(
-        /Owner\s+is writing v2/.test(said) && /Back to v1/.test(said),
+        /Owner\s*· Working on v2/.test(said) && /Back to v1/.test(said),
         `${who}: the notice names who writes which version (${said})`,
       )
+      check((await notice(page).locator(".beats i").count()) === 3, `${who}: the working indicator shows three dots`)
       check(
         (await commentMode(page).getAttribute("aria-pressed")) === null,
         `${who}: commenting on the page is off while the draft shows`,
