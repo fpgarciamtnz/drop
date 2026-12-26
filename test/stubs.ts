@@ -9,7 +9,7 @@ const ocache = createRequire(import.meta.resolve("nitro/package.json")).resolve(
 const viteHubEnv = fileURLToPath(import.meta.resolve("vite-hub/env"))
 // Drop modules swapped by their file name, wherever they're imported from.
 const modules: Record<string, string> = {
-  identity: `import { authError } from ${JSON.stringify(`${root}server/utils/auth-errors.ts`)}; export const identify = async () => globalThis.dropTest.who; export const requireIdentity = async () => { if (!globalThis.dropTest.who) throw Object.assign(new Error('Sign in'), { status: 401 }); return globalThis.dropTest.who }; export const requireAdmin = async () => { const who = globalThis.dropTest.who; if (who?.role !== 'admin' || who.actorKind !== 'browser') throw authError('ADMIN_REQUIRED'); return who }; export const authFor = () => globalThis.dropTest.auth ?? globalThis.dropTest.guestAuth; export const sessionOf = async event => { const { headers, response } = await authFor().api.getSession({ headers: event.req.headers, returnHeaders: true }); const cookies = headers.getSetCookie(); if (cookies.length) (event.context.dropSessionCookies ??= []).push(...cookies); return response }; export const identityOf = async id => globalThis.dropTest.identities?.[id] ?? null; export const bearerFrom = headers => headers.get('authorization')?.match(/^Bearer\\s+(\\S+)$/i)?.[1] ?? null`,
+  identity: `import { authError } from ${JSON.stringify(`${root}server/utils/auth-errors.ts`)}; export const identify = async event => { const { who } = globalThis.dropTest; return typeof who === 'function' ? who(event) : who }; export const requireIdentity = async event => { const who = await identify(event); if (!who) throw Object.assign(new Error('Sign in'), { status: 401 }); return who }; export const requireAdmin = async () => { const who = globalThis.dropTest.who; if (who?.role !== 'admin' || who.actorKind !== 'browser') throw authError('ADMIN_REQUIRED'); return who }; export const authFor = () => globalThis.dropTest.auth ?? globalThis.dropTest.guestAuth; export const sessionOf = async event => { const { headers, response } = await authFor().api.getSession({ headers: event.req.headers, returnHeaders: true }); const cookies = headers.getSetCookie(); if (cookies.length) (event.context.dropSessionCookies ??= []).push(...cookies); return response }; export const identityOf = async id => globalThis.dropTest.identities?.[id] ?? null; export const bearerFrom = headers => headers.get('authorization')?.match(/^Bearer\\s+(\\S+)$/i)?.[1] ?? null`,
   "code-image-png":
     "export const PNG_CODE_IMAGES = false; export const renderCodePng = async () => new Blob(['png']); export const renderOgPng = async (_event, page) => { globalThis.dropTest.ogRenders.push(page); return globalThis.dropTest.ogBrowser ? new Blob(['card']) : null }",
   "live-drafts": `export const LIVE_EDITING = globalThis.dropTest?.liveEditing === true; export const readDraft = async () => globalThis.dropTest.draft ?? null; export const deleteDrafts = async () => {}; export { notifyLatestDraft, refreshLatest, unpublishedEdits } from ${JSON.stringify(`${root}server/utils/live-drafts.ts`)}`,
@@ -53,6 +53,17 @@ export const requireRateLimit = async (...args) => {
   const { retryAfter } = error.data
   throw new HTTPError({ status: 429, statusText: "Too Many Requests", data: args[2].code ? { code: args[2].code } : undefined, message: args[2].message ?? "Rate limit exceeded.", headers: retryAfter === undefined ? undefined : { "Retry-After": String(retryAfter) } })
 }`,
+  // ViteHub's real Web Push, on the test database, with the sessions of the test's `session` table.
+  "vite-hub/web-push": `import { sql } from "drizzle-orm"
+import { createWebPush, installWebPush } from "@vite-hub/web-push"
+installWebPush(createWebPush({
+  database: () => globalThis.dropTest.db,
+  seal: async (_purpose, value) => "sealed:" + value,
+  unseal: async (_purpose, sealed) => [undefined, sealed.slice(7)],
+  sessions: async user => (await globalThis.dropTest.db.all(sql\`SELECT id FROM session WHERE user_id = \${user} AND expires_at > \${Date.now()}\`)).map(row => row.id),
+  subject: () => "https://drop.example",
+}))
+export { webPush } from "@vite-hub/web-push"`,
   "vite-hub/schedule": `export const defineSchedule = value => value
 export const useSchedule = name => ({
   start: async options => {
@@ -81,7 +92,7 @@ export const redeliverWebhookDelivery = (...args) => l().redeliverWebhookDeliver
   // The hourly cleanup's MCP client sweep needs the app's Auth, which tests don't build; it only counts the calls.
   // verifyMcpRequest is the real one: the notes routes pass the Auth that a test builds.
   "vite-hub/auth/mcp":
-    'export { serveMcpOAuthDiscovery, verifyMcpRequest } from "@vite-hub/auth/mcp"; export const deleteUnusedMcpClients = async () => { globalThis.dropTest.mcpCleanups = (globalThis.dropTest.mcpCleanups ?? 0) + 1; return [undefined, { deleted: 0 }] }',
+    'export { mcpOAuth, serveMcpOAuthDiscovery, verifyMcpRequest } from "@vite-hub/auth/mcp"; export const deleteUnusedMcpClients = async () => { globalThis.dropTest.mcpCleanups = (globalThis.dropTest.mcpCleanups ?? 0) + 1; return [undefined, { deleted: 0 }] }',
   // ViteHub Auth's VITEHUB_MEMBERS check, on the test's emails: `state.members` lists them, empty lets everyone in.
   "vite-hub/auth/server": `import { sql } from "drizzle-orm"
 export const checkAuthMember = async (userId) => {

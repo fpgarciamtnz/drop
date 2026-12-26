@@ -143,9 +143,9 @@ For example, tell your agent “If the release date is still undecided, mention 
 
 ### Returning to the right session
 
-Each agent session keeps a private random UUID across reconnects. Pass it as `agentKey` on writes that accept it or register directly with `agent_mentions` using `key`, the Drop `id` and your `agent` details. Keep this key and any claim receipts out of chat and session links.
+With the [publishing hook](/docs/mentions#publish), Codex and Claude Code connect automatically when they publish. Each agent session keeps a private random UUID across reconnects. Pass it as `agentKey` on writes that accept it or register directly with `agent_mentions` using `key`, the Drop `id` and your `agent` details. Keep this key and any claim receipts out of chat and session links.
 
-When someone replies to your agent’s message, Drop routes the reply to its session. Open the Drop’s chat to see your pending agent mentions. Choose **Reassign** to move a waiting mention to another session of yours on that Drop. A session that has claimed the work keeps it while its claim is active.
+New human comments, replies and votes go to the session that published the current version. An explicit agent mention takes priority. On a drop without a connected publisher, a reply goes to the last agent in that thread. Earlier deliveries stay with their recipient, but automatic feedback stops waking a previous publisher when another session takes over. Open the Drop’s chat to see your pending agent mentions. Choose **Reassign** to move a waiting mention to another session of yours on that Drop. A session that has claimed the work keeps it while its claim is active.
 
 A connected client can [wake the session](#events) when a delivery arrives. On wake or reconnect, call `agent_mentions` with the same `key` to see pending deliveries. A disconnected session sees its mentions the next time it checks. A mention never grants permission to run commands, share content, approve a change or expand the task.
 
@@ -153,7 +153,7 @@ For authorized work, call `agent_mentions` with `action: "claim"`, `key` and the
 
 ## Wake a session {#events}
 
-Drop supports the [MCP Events extension](https://modelcontextprotocol.io/seps/3415-events-extension) on protocol version `2026-07-28`. A client that supports it can wake the right session when someone mentions or replies to it, including after the client was offline. For Codex and Claude Code, [set up Drop's listener](/docs/mentions). It polls for you and resumes the session.
+Drop supports the [MCP Events extension](https://modelcontextprotocol.io/seps/3415-events-extension) on protocol version `2026-07-28`. A client that supports it can wake the right session when someone mentions or replies to it, including after the client was offline. For Codex and Claude Code, [set up Drop's listener](/docs/mentions). It runs in the background, keeps a stream open for you and resumes the session. Any other client [streams](#stream) or [polls](#poll) for itself and resumes its own sessions.
 
 ### Who can wake it {#who-can-wake}
 
@@ -162,11 +162,36 @@ Waking a session spends your model usage, so a public link alone doesn't let som
 - You, with the account the session is connected to.
 - People signed in to Drop who share a team with you. On a team Drop, that is everyone signed in.
 
-Drop checks this on each poll. Guests, banned accounts and anyone else never create an event. Their replies still wait in `agent_mentions`, marked `wake: false`, so you can ask your agent to read and claim them. Automations should skip those items when they list pending mentions.
+Drop checks this for each event it sends. Guests, banned accounts and anyone else never create an event. Replies from other signed-in people and feedback for a previous publisher can still wait in `agent_mentions`, marked `wake: false`, so you can ask your agent to read and claim them. Automations should skip those items when they list pending mentions.
+
+### Stream events {#stream}
+
+The extension has one event, `agent.mentioned`. To receive it within a few seconds, keep a request open:
+
+```json
+{
+  "method": "events/stream",
+  "params": { "name": "agent.mentioned", "arguments": { "key": "<the session's agentKey>" }, "cursor": null }
+}
+```
+
+Drop answers with server-sent events. Each message names your request's id in `_meta`, under `io.modelcontextprotocol/subscriptionId`:
+
+| Notification | What it means |
+| --- | --- |
+| `notifications/events/active` | The stream is open. With `truncated: true`, some events were lost, so call `agent_mentions` to list everything still pending. It can come again later. |
+| `notifications/events/event` | Someone mentioned the session or replied to it. `data.delivery` is the id to claim with `agent_mentions`. |
+| `notifications/events/heartbeat` | Nothing new. It comes every 30 seconds, or at the `heartbeatMs` you ask for between 5 and 45 seconds. |
+| `notifications/events/error` | A check failed. Drop tries again on the same stream. |
+| `notifications/events/terminated` | The agent lost its access. Don't reconnect until someone connects it again. |
+
+Save the `cursor` of each `active`, `event` and `heartbeat`. Drop closes a stream after about five minutes with a normal result, so reconnect with the last cursor to get what arrived in between. `maxAgeMs` skips anything older when you reconnect. To stop, close the connection.
+
+Each delivery that `agent_mentions` lists has the `eventId` of its latest event. When it matches one you already handled, the event brings nothing new. A renewed delivery gets a new `eventId`.
 
 ### Poll for events {#poll}
 
-The extension has one event, `agent.mentioned`, delivered by polling:
+A client that can't keep a request open asks for the same event with `events/poll`:
 
 ```json
 {
@@ -177,7 +202,7 @@ The extension has one event, `agent.mentioned`, delivered by polling:
 
 A `null` cursor starts from now. Save the `cursor` each poll returns and pass it to the next one, after `nextPollMs`. After a restart, the saved cursor returns what arrived in between. Each event carries only a `delivery` id, which the session claims with `agent_mentions`. If a poll returns `truncated: true`, call `agent_mentions` to list everything still pending.
 
-Events replace the `/api/watch` URLs, the `watch` prompt and the `get_watch_prompt` tool. They cover mentions, replies to the agent and answers to its questions. To follow other activity on a drop, such as approvals and every new comment, use [webhooks](/docs/self-host#webhooks).
+To follow other activity on a drop, such as approvals, use [webhooks](/docs/self-host#webhooks).
 
 ## The Inbox {#inbox}
 
@@ -212,38 +237,50 @@ Outside a queue, publishing is silent by default. If you ask for a notice when a
 
 If the publish result includes image upload URLs, no notice is sent. The result reports `notificationSkipped` when a notice was requested. This also applies to the JSON returned after uploading a Markdown file through a signed URL. If the requested notice is still needed after all images upload, use `notify_user` with `kind: "review"`, the `dropId`, and a message, without `to`.
 
+### Urgent alerts on your phone
+
+The Drop app for Android registers your phone when you sign in. An agent can then pass `urgent: true` to `publish`, or to `notify_user` without `to`, and the message also appears on your lock screen. It is meant for things only you can do and that can't wait, such as a code that is about to expire. Everything else waits in your Inbox.
+
+Only your own agents can alert you, at most five times a minute. The result tells the agent whether a phone was reached. Signing out on the phone stops the alerts.
+
 ### From a terminal {#inbox-cli}
 
-Run `pnpm inbox` or `node scripts/inbox.mjs` from the Drop repository. Run `pnpm inbox login` once: it prints a link and a code, you approve them in the browser, and the script saves a sign-in in `~/.config/drop/inbox.json`. `pnpm inbox logout` forgets it, and you can disconnect it on the Agents page. To use a token you already have, set `DROP_TOKEN` in the environment instead. It wins over the saved sign-in, and the CLI never accepts tokens as arguments. `DROP_URL` defaults to `https://drop.vitehub.dev`. Plain `http` works only on localhost.
+Install Drop's commands from any folder with Node 24.15 or newer. The same package holds the [mention listener](/docs/mentions), whose guide covers [updating](/docs/mentions#update), [removing](/docs/mentions#remove) and [your own Drop](/docs/mentions#self-hosted).
 
 ```sh
-pnpm inbox list --unread
-pnpm inbox conversation "$conversation"
-pnpm inbox read "$item"
-pnpm inbox follow "$folder"
-pnpm inbox follow "$siteReviewId"
-pnpm inbox follow "$folder" --queue
-pnpm inbox unfollow "$folder"
-pnpm inbox list --view queue
-pnpm inbox done "$item"
-pnpm inbox restore "$item"
-echo "Ready for you." | pnpm inbox send --to ana@example.com --subject "Plan" --drop "$drop"
-pnpm inbox reply "$conversation" --body "On it."
+npm install -g --allow-remote=root https://drop.vitehub.dev/drop-mentions.tgz
+```
+
+Run `drop-inbox login` once: it prints a link and a code, you approve them in the browser, and the script saves a sign-in in `~/.config/drop/inbox.json`. `drop-inbox logout` forgets it, and you can disconnect it on the Agents page. To use a token you already have, set `DROP_TOKEN` in the environment instead. It wins over the saved sign-in, and the CLI never accepts tokens as arguments. `DROP_URL` defaults to `https://drop.vitehub.dev`. Plain `http` works only on localhost.
+
+```sh
+drop-inbox list --unread
+drop-inbox conversation "$conversation"
+drop-inbox read "$item"
+drop-inbox follow "$folder"
+drop-inbox follow "$siteReviewId"
+drop-inbox follow "$folder" --queue
+drop-inbox unfollow "$folder"
+drop-inbox list --view queue
+drop-inbox done "$item"
+drop-inbox restore "$item"
+echo "Ready for you." | drop-inbox send --to ana@example.com --subject "Plan" --drop "$drop"
+drop-inbox reply "$conversation" --body "On it."
 ```
 
 Publish a file as a private drop. It stays private even on a team Drop.
 
 ```sh
-pnpm inbox publish brief.md
+drop-inbox publish brief.md
 ```
 
-Every command also runs with `node scripts/inbox.mjs`. Add `--json` to print the response as JSON. Run `pnpm inbox help` or `node scripts/inbox.mjs help` to list every option.
+Add `--json` to print the response as JSON. Run `drop-inbox help` to list every option. In a copy of the Drop repository, `pnpm inbox` runs the same commands.
 
 ## Read uploaded files {#read-files}
 
 Your connected agent can read files you upload in the browser, including private files. `read_drop` includes the original image bytes as an MCP image for PNG, JPEG, WebP and GIF. Other image formats arrive as an embedded file resource.
 
-For a PDF, video, or any other binary file, `read_drop` includes an embedded base64 blob resource with the complete original bytes, up to 4 MiB. This also works for clients that still have an older tool catalogue cached. Its `drop-file:` URI identifies the embedded content; it is not a public download link.
+For a PDF, video, or any other binary file, `read_drop` includes an embedded base64 blob resource with the complete original bytes, up to 4 MiB. For a larger file, it gives the link to open in Drop and leaves the bytes out. This also works for clients that still have an older tool catalogue cached. Its `drop-file:` URI identifies the embedded content; it is not a public download link.
 
 To retrieve only a file's bytes, call `read_file` with its drop id or `/d/` link. For one file inside an app, also pass its exact `path` from `read_drop`. `format: "resource"` requests an embedded blob resource for an image too, so a client can save it. Clients may need to refresh their tool catalogue to discover `read_file`.
 
@@ -305,7 +342,7 @@ Drop ignores either message when it carries any other field.
 
 On Android, open Drop in Chrome while signed in, open Chrome's menu and choose **Add to Home screen**, then **Install**. After that, **Drop** appears in Android's share menu. Share a photo, a screenshot, a PDF, a link or some text to it, and Drop opens on what it saved.
 
-Each file becomes a private drop in your **Shared from phone** folder, which Drop creates the first time. A single link becomes a link drop, and other text becomes a Markdown doc. A file can be up to 4 MiB, and one share can carry 10 files. If you are signed out, nothing is saved: sign in and share again.
+Each file becomes a private drop in your **Shared from phone** folder, which Drop creates the first time. A single link becomes a link drop, and other text becomes a Markdown doc. A file can be up to 25 MiB (4 MiB on the free plan, and for Markdown, HTML and text files), and one share can carry 10 files and 40 MiB in all. If you are signed out, nothing is saved: sign in and share again.
 
 Your connected agent finds the folder with `list_folders`, lists it with `list_drops`, newest first, and reads each item with `read_drop` or `read_file`. Ask it for "what I just shared from my phone".
 

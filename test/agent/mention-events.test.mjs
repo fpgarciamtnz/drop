@@ -101,7 +101,7 @@ test("discovery advertises the extension, and events/list describes agent.mentio
   const [event] = list.events
   assert.equal(list.events.length, 1)
   assert.equal(event.name, "agent.mentioned")
-  assert.deepEqual(event.delivery, ["poll"])
+  assert.deepEqual(event.delivery, ["push", "poll"])
   assert.deepEqual(event.inputSchema.required, ["key"])
   assert.equal(event.inputSchema.properties.key.format, "uuid")
   assert.deepEqual(event.payloadSchema.required, ["delivery"])
@@ -130,6 +130,24 @@ test("a null cursor starts now, and a reply then arrives once with only its deli
   assert.deepEqual(after.events, [])
   assert.equal(after.cursor, page.cursor)
   assert.ok(after.nextPollMs > 0)
+})
+
+test("on reconnect only the current publisher wakes for feedback, even on a previous thread", async () => {
+  await question()
+  await start()
+  const { cursor } = await poll(null)
+  await answer("Before the handoff", ada)
+  const target = await register(key)
+  await run(chat, { id: "doc", agentKey: other, message: `@${target.username} separately`, mentions: [target.id] })
+  await run(publish, { previous: "doc", base: 2, html: "<h1>New</h1>", note: "Revised", agentKey: other })
+  await answer("After the handoff", ada)
+  const { pending: old } = await run(sessions, { key })
+  assert.equal(old.length, 2)
+  assert.equal(old.find((item) => item.comment === 1).wake, false)
+  assert.deepEqual(deliveries(await poll(cursor)), [old.find((item) => item.comment === 2).id])
+  const latest = await pending(other)
+  assert.equal(latest.length, 1)
+  assert.deepEqual(deliveries(await poll(cursor, { key: other })), latest)
 })
 
 test("a direct mention wakes only the session it names", async () => {
@@ -198,7 +216,13 @@ test("a mention that is removed and restored wakes the session again", async () 
   edit([])
   assert.deepEqual((await poll(cursor, { key: other })).events, [])
   edit([target.id])
-  assert.deepEqual(deliveries(await poll(cursor, { key: other })), await pending(other))
+  const { events } = await poll(cursor, { key: other })
+  assert.deepEqual(deliveries({ events }), await pending(other))
+  const listed = await run(sessions, { key: other })
+  assert.deepEqual(
+    listed.pending.map((item) => item.eventId),
+    events.map((event) => event.eventId),
+  )
 })
 
 test("a claim replays to its session after a crash until it is acknowledged, and only an expired lease is claimed again", async () => {
@@ -283,7 +307,7 @@ for (const [what, { before, write }] of Object.entries(WRITES))
       waiting.pending.map((item) => item.wake),
       [false],
     )
-    assert.ok(!JSON.stringify(waiting).includes("eve"))
+    for (const secret of ['"eve"', eve.email]) assert.ok(!JSON.stringify(waiting).includes(secret))
     const shown = await ask(ada, list, "/api/drops/doc/agent-mentions", { id: "doc" })
     assert.deepEqual(shown.body.pending, waiting.pending)
 

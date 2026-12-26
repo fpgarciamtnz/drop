@@ -35,6 +35,7 @@ import type {
 } from "#shared/types"
 import { TREE_ROWS } from "#shared/types"
 import { isPublic } from "#shared/share"
+import { MAX_FILE_BYTES } from "#shared/quotas"
 import { DAY_MS } from "#shared/expiry"
 import { MAX_DEPTH } from "#shared/nodes"
 import { linkedDropId, slugify } from "#shared/links"
@@ -291,10 +292,11 @@ const ofKinds = (kinds?: DropKind[]) => (kinds?.length ? inArray(drops.kind, kin
 export async function listDrops(
   who: Identity,
   event?: H3Event,
-  options: { trash?: boolean; query?: string; kinds?: DropKind[]; limit?: number } = {},
+  options: { appPaths?: boolean; trash?: boolean; query?: string; kinds?: DropKind[]; limit?: number } = {},
 ): Promise<DropSummary[]> {
   const { days } = expiryPolicy(event)
   const owned = eq(drops.ownerId, who.userId)
+  const ownerId = options.appPaths === false ? undefined : who.userId
   if (options.trash) {
     const rows = await resolveRows(
       await db
@@ -305,7 +307,7 @@ export async function listDrops(
     )
     const trashedIds = new Set(rows.map((row) => row.id))
     const listed = rows.filter((row) => !row.ancestors?.some((ancestor) => trashedIds.has(ancestor.id)))
-    const summaries = await summarize(listed, days, { ownerId: who.userId })
+    const summaries = await summarize(listed, days, { ownerId })
     return summaries.sort((a, b) => b.trashedAt! - a.trashedAt!)
   }
   const words = searchWords(options.query)
@@ -315,7 +317,7 @@ export async function listDrops(
     : and(isNull(drops.parentId), eq(drops.teamFolder, false))
   const found = await dropsMatching(and(owned, scope, not(inTrash(days))), words, options.limit ?? 500)
   const rows = (await resolveRows(found.rows, days)).filter((row) => !row.expired)
-  return summarize(rows, days, { ownerId: who.userId, path: deep, snippets: found.snippets })
+  return summarize(rows, days, { ownerId, path: deep, snippets: found.snippets })
 }
 
 export async function listTree(who: Identity, event?: H3Event, open?: string): Promise<DropTree> {
@@ -340,7 +342,7 @@ export async function listTree(who: Identity, event?: H3Event, open?: string): P
 export async function listFolder(
   folder: DropRow,
   event?: H3Event,
-  options: { query?: string; kinds?: DropKind[]; who?: Identity | null; limit?: number } = {},
+  options: { appPaths?: boolean; query?: string; kinds?: DropKind[]; who?: Identity | null; limit?: number } = {},
 ): Promise<DropSummary[]> {
   const { days } = expiryPolicy(event)
   const words = searchWords(options.query)
@@ -359,7 +361,7 @@ export async function listFolder(
     .filter((row) => folder.expired || !row.expired)
     .map((row) => ({ ...row, ownerBanned: folder.ownerBanned }))
   const summaries = await summarize(listed, days, {
-    ownerId: folder.teamFolder ? undefined : folder.ownerId,
+    ownerId: folder.teamFolder || options.appPaths === false ? undefined : folder.ownerId,
     path: deep,
     below: folder.id,
     snippets: found.snippets,
@@ -561,7 +563,9 @@ async function reviewIn(
   knownFolderLive?: boolean,
 ): Promise<{ review: FolderReview; approval: DropApproval | null } | undefined> {
   const folder = resolveNode(parent, above, days)
-  if (!permissions(folder, who).view) return undefined
+  const can = permissions(folder, who)
+  if (!can.view) return undefined
+  const adds = Boolean(who) && (can.manage || folder.teamFolder)
   const owned = folder.teamFolder ? undefined : eq(drops.ownerId, folder.ownerId)
   const candidate = or(
     notInArray(drops.kind, ["folder", "link"]),
@@ -642,6 +646,7 @@ async function reviewIn(
     review: {
       folder: { id: folder.id, link: folder.id, slug: toCrumb(folder).slug, title: folder.title },
       at,
+      ...(adds ? { adds: true as const } : {}),
       items: ordered.map((item) => {
         const node = byId.get(item.id)!
         const linked = linkedAt.has(item.id)
@@ -825,10 +830,7 @@ function teamFolderSql(node: string, who: Identity, event?: H3Event) {
   if (sharePolicy(event).mode === "team") return sql`(${at}.team_folder = 1)`
   const teams = Object.keys(who.teams ?? {})
   if (!teams.length) return sql`0`
-  return sql`(${at}.team_folder = 1 AND ${at}.team_id IN (${sql.join(
-    teams.map((team) => sql`${team}`),
-    sql`, `,
-  )}))`
+  return sql`(${at}.team_folder = 1 AND ${at}.team_id IN (SELECT value FROM json_each(${JSON.stringify(teams)})))`
 }
 
 function reachableSql(node: string, who: Identity, event?: H3Event) {
@@ -838,24 +840,41 @@ function reachableSql(node: string, who: Identity, event?: H3Event) {
     AND EXISTS (SELECT 1 FROM drop_visits v WHERE v.user_id = ${who.userId} AND v.drop_id = ${at}.id))`
 }
 
+function nearSql(who: Identity, teamFolders: SQL | undefined) {
+  const opened = sql`SELECT ${dropVisits.dropId} AS id FROM ${dropVisits} WHERE ${dropVisits.userId} = ${who.userId}`
+  if (!Object.keys(who.teams ?? {}).length) return sql`(${opened}) "near"`
+  return sql`(${opened} UNION SELECT ${drops.id} FROM ${drops} INDEXED BY drops_root_team_idx WHERE ${teamFolders}) "near"`
+}
+
 export async function listSharedWithMe(who: Identity, event?: H3Event): Promise<DropSummary[]> {
   const now = Date.now()
   const others = and(ne(drops.ownerId, who.userId), reachableSql(`"drops"`, who, event))
-  const rows = await db
-    .select({ drop: drops, ownerName: user.name, ownerImage: user.image })
-    .from(drops)
-    .innerJoin(user, eq(user.id, drops.ownerId))
-    .where(
-      and(
-        or(others, and(teamFolderSql(`"drops"`, who, event), isNull(drops.parentId))),
-        listedNode,
-        isNull(drops.trashedAt),
-        isNull(drops.quarantinedAt),
-        sql`coalesce(${user.banned}, 0) = 0`,
-      ),
-    )
-    .orderBy(desc(drops.updatedAt))
-    .limit(200)
+  const teamFolders = and(teamFolderSql(`"drops"`, who, event), isNull(drops.parentId))
+  const shown = and(
+    or(others, teamFolders),
+    listedNode,
+    isNull(drops.trashedAt),
+    isNull(drops.quarantinedAt),
+    sql`coalesce(${user.banned}, 0) = 0`,
+  )
+  const columns = { drop: drops, ownerName: user.name, ownerImage: user.image }
+  const rows =
+    sharePolicy(event).mode === "team"
+      ? await db
+          .select(columns)
+          .from(drops)
+          .innerJoin(user, eq(user.id, drops.ownerId))
+          .where(shown)
+          .orderBy(desc(drops.updatedAt))
+          .limit(200)
+      : await db
+          .select(columns)
+          .from(nearSql(who, teamFolders))
+          .crossJoin(drops)
+          .innerJoin(user, eq(user.id, drops.ownerId))
+          .where(and(sql`"drops"."id" = "near"."id"`, shown))
+          .orderBy(desc(drops.updatedAt), sql`"drops".rowid`)
+          .limit(200)
   const { days } = expiryPolicy(event)
   const ancestors = await ancestorsOf(rows.map((row) => row.drop))
   const listed = new Set(rows.map((row) => row.drop.id))
@@ -1281,7 +1300,7 @@ async function bodyOf(
   const detail: Partial<DropDetail> = {}
   let cachedExcerpt: string | null | undefined
   if (row.kind === "folder") {
-    detail.children = await listFolder(row, event, { who })
+    detail.children = await listFolder(row, event, { who, appPaths: appText !== "agent" })
     detail.items = detail.children.length
   }
   if (row.kind === "app" && !row.server) {
@@ -1323,7 +1342,7 @@ async function bodyOf(
       const sheets = await import("../spreadsheet")
       const extension = sheets.spreadsheetExtension(row.filename)
       const key = row.blobKey
-      if (sheets.SPREADSHEET_EXTENSIONS.has(extension))
+      if (sheets.SPREADSHEET_EXTENSIONS.has(extension) && row.size <= MAX_FILE_BYTES)
         detail.html = await sheets.renderSpreadsheetCached(key, extension, () => readBytes(key), event)
     }
     detail.url = new URL(`/f/${row.blobKey}?raw`, origin).href

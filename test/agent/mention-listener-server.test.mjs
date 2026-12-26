@@ -4,46 +4,61 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { H3Event, toResponse } from "vite-hub/server"
-import { afterEach, beforeEach, test } from "vite-plus/test"
+import { afterEach, beforeEach, test, vi } from "vite-plus/test"
+import { fileStore } from "../../scripts/inbox.mjs"
 import { listen, run, sessionStore } from "../../scripts/mentions.mjs"
 import { migrate, settle, sql, state } from "../cost/harness.mjs"
 import { agent, ask, mate, mcp, seed } from "./people.mjs"
 
 const { mcpFor } = await import("../../server/mcp/index.ts")
 const { default: sessions } = await import("../../server/mcp/tools/agent_mentions.ts")
+const { default: publish } = await import("../../server/mcp/tools/publish.ts")
 const { default: chat } = await import("../../server/mcp/tools/chat.ts")
 const { default: reply } = await import("../../server/api/comments/[id]/replies.post.ts")
 
 migrate()
-beforeEach(seed)
-afterEach(settle)
+beforeEach(() => {
+  seed()
+  state.mcpCaller = { user: { id: "ada" } }
+})
+afterEach(async () => {
+  delete state.mcpCaller
+  await settle()
+})
 
 const SESSION = "01a29a47-a599-7580-a514-c4949ed8ca42"
-const call = mcp([sessions, chat])
+const call = mcp([sessions, chat, publish])
+
+/** The listener's requests carry its token. An open stream keeps checking that identity while others use Drop. */
+const besides = (who) => (event) => (event.req.headers.has("authorization") ? agent : who)
 
 async function serve(url, init) {
-  state.who = agent
+  state.who = besides(agent)
   const event = new H3Event(new Request(url, init))
   event.context.log = { set() {}, error() {}, warn() {}, getContext: () => ({}) }
   return toResponse(await mcpFor("https://drop.example").mcp(event), event)
 }
 
 async function use(tool, input) {
-  const result = await call(agent, tool, input)
+  const result = await call(besides(agent), tool, input)
   assert.ok(!result.isError, result.content[0].text)
   return result.structuredContent
 }
 
 async function answer(body) {
   const { id } = sql.prepare("SELECT id FROM vitehub_comment_threads").get()
-  const response = await ask(mate, reply, `/api/comments/${id}/replies`, { method: "POST", id, body: { body } })
+  const response = await ask(besides(mate), reply, `/api/comments/${id}/replies`, {
+    method: "POST",
+    id,
+    body: { body },
+  })
   assert.equal(response.status, 200, response.text)
 }
 
 test("a reply wakes the connected session, which finishes it with the key from its file", async () => {
   const root = mkdtempSync(join(tmpdir(), "drop-mentions-"))
   try {
-    const env = { XDG_CONFIG_HOME: root, DROP_URL: "https://drop.example", DROP_TOKEN: "test" }
+    const env = { XDG_CONFIG_HOME: root, DROP_URL: "https://drop.example", DROP_TOKEN: "jwt.ada.signed" }
     const store = sessionStore(env)
     const connect = ["connect", "codex", SESSION, "--drop", "doc", "--cwd", root]
     await run(connect, { env, fetch: serve, out: () => {} })
@@ -61,29 +76,118 @@ test("a reply wakes the connected session, which finishes it with the key from i
       }
       return {}
     }
-    const watch = async (steps) => {
-      const stop = new AbortController()
-      const problems = []
-      const wait = async (ms) => {
-        if (ms === 2000) return new Promise((done) => setTimeout(done, 5))
-        const step = steps.shift()
-        if (step) await step()
-        else stop.abort()
-      }
-      const log = (_, text) => problems.push(text)
-      await listen({ env, fetch: serve, store, signal: stop.signal, log, wake, wait })
-      return problems
+    const methods = []
+    let streams = 0
+    let open = 0
+    /** Counts the streams Drop holds open, so a wake can be seen to arrive before its stream closes. */
+    const fetch = async (url, init) => {
+      const { method } = JSON.parse(init.body)
+      methods.push(method)
+      const response = await serve(url, init)
+      if (method !== "events/stream") return response
+      streams++
+      open++
+      const { readable, writable } = new TransformStream()
+      response.body.pipeTo(writable).then(
+        () => open--,
+        () => open--,
+      )
+      return new Response(readable, response)
     }
+    const watch = async (step) => {
+      const stop = new AbortController()
+      const said = []
+      const listening = listen({ env, fetch, store, signal: stop.signal, log: (_, text) => said.push(text), wake })
+      try {
+        await vi.waitUntil(() => open === 1, 10_000)
+        await step(said)
+        assert.equal(open, 1)
+      } finally {
+        stop.abort()
+        await listening
+      }
+      await vi.waitUntil(() => open === 0, 1000)
+      return said
+    }
+    const quiet = () => new Promise((done) => setTimeout(done, 1000))
 
-    const live = await watch([() => answer("The first"), () => {}, () => {}])
+    const live = await watch(async (said) => {
+      await quiet()
+      await answer("The first")
+      await vi.waitUntil(() => said.length, 10_000)
+    })
     assert.deepEqual(live, ["Woke it for 1 mention."])
     await answer("Sent while the listener was off")
     await answer("And another")
-    assert.deepEqual(await watch([() => {}]), ["Woke it for 2 mentions."])
-    assert.deepEqual(await watch([() => {}]), [])
+    assert.deepEqual(await watch(quiet), ["Woke it for 2 mentions."])
+    assert.deepEqual(await watch(quiet), [])
     assert.deepEqual(woken, [1, 2])
+    assert.equal(streams, 3)
+    assert.ok(!methods.includes("events/poll"))
     assert.deepEqual((await use(sessions, { key })).pending, [])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("two publishing hooks open two streams but only the latest session wakes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "drop-publish-"))
+  const stop = new AbortController()
+  let listening
+  try {
+    const env = { XDG_CONFIG_HOME: root, DROP_URL: "https://drop.example", DROP_TOKEN: "jwt.ada.signed" }
+    fileStore(env).set(env.DROP_URL, { accessToken: env.DROP_TOKEN })
+    const store = sessionStore(env)
+    const options = { env, system: { platform: "test" }, out: () => {} }
+    await run(["autostart", "off"], options)
+    async function publishFrom(agent, session, base) {
+      const event = {
+        hook_event_name: "PreToolUse",
+        tool_name: "mcp__drop__publish",
+        session_id: session,
+        cwd: root,
+        tool_input: { previous: "doc", base, html: `<h1>Revision ${base}</h1>`, note: "Update" },
+      }
+      let input
+      await run(["hook", agent], {
+        ...options,
+        stdin: async () => JSON.stringify(event),
+        out: (text) => {
+          input = JSON.parse(text).hookSpecificOutput.updatedInput
+        },
+      })
+      await use(publish, input)
+    }
+    await publishFrom("codex", SESSION, 1)
+    await use(chat, { id: "doc", message: "Ready?", agentKey: store.get(SESSION).key })
+    const second = crypto.randomUUID()
+    await publishFrom("claude", second, 2)
+    const streams = new Set()
+    const woken = []
+    listening = listen({
+      env,
+      store,
+      signal: stop.signal,
+      log: () => {},
+      fetch: async (url, init) => {
+        const response = await serve(url, init)
+        const { method, params } = JSON.parse(init.body)
+        if (method === "events/stream") streams.add(params.arguments.key)
+        return response
+      },
+      wake: async ({ session }) => {
+        woken.push(session)
+        return {}
+      },
+    })
+    await vi.waitUntil(() => streams.size === 2, 10000)
+    await answer("Looks good")
+    await vi.waitUntil(() => woken.length, 10000)
+    assert.deepEqual(woken, [second])
+    assert.deepEqual((await use(sessions, { key: store.get(SESSION).key })).pending, [])
+  } finally {
+    stop.abort()
+    await listening
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 25000)

@@ -86,7 +86,7 @@ export const FrameMessage = v.variant("type", [
   v.object({
     type: v.literal("draft-open"),
     write: v.variant("op", [
-      v.object({ op: v.literal("add"), anchor: DraftAnchor }),
+      v.object({ op: v.literal("add"), anchor: DraftAnchor, uniquePrefix: v.optional(v.boolean()) }),
       v.object({ op: v.literal("edit"), id: v.pipe(v.string(), v.regex(DRAFT_ID)) }),
       v.object({ op: v.literal("reply"), id: v.pipe(v.string(), v.regex(DRAFT_ID)) }),
     ]),
@@ -213,6 +213,12 @@ export const FrameMessage = v.variant("type", [
     phase: v.picklist(["start", "move", "end", "cancel"]),
     x: v.pipe(v.number(), v.finite()),
     y: v.pipe(v.number(), v.finite()),
+  }),
+  v.object({
+    type: v.literal("pull"),
+    phase: v.picklist(["start", "move", "end", "cancel"]),
+    y: v.pipe(v.number(), v.finite()),
+    at: v.pipe(v.number(), v.finite()),
   }),
   v.object({
     type: v.literal("viewer-shortcut"),

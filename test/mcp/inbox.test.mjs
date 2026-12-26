@@ -12,6 +12,8 @@ const inbox = vi.hoisted(() => ({
   inboxConversation: vi.fn(),
 }))
 vi.mock("../../server/utils/inbox.ts", () => inbox)
+const phones = vi.hoisted(() => ({ alertPhones: vi.fn() }))
+vi.mock("../../server/utils/push.ts", () => phones)
 
 const { default: inboxList } = await import("../../server/mcp/tools/inbox_list.ts")
 const { default: inboxConversation } = await import("../../server/mcp/tools/inbox_conversation.ts")
@@ -162,6 +164,13 @@ test("inbox_mark_read sends each id once, and needs at least one", async () => {
   assert.equal(inbox.readInbox.mock.calls.length, 1)
 })
 
+test("inbox_mark_read refuses a field it doesn't know instead of marking the items read only", async () => {
+  const result = await call(inboxMarkRead, { ids: ["i1"], status: "done" })
+  assert.equal(result.isError, true)
+  assert.match(result.message, /status/)
+  assert.equal(inbox.readInbox.mock.calls.length, 0)
+})
+
 test("inbox_mark_read takes the wake time as an ISO time or as epoch milliseconds", async () => {
   const at = Date.now() + 3600000
   await call(inboxMarkRead, { ids: ["i1"], snoozeUntil: at })
@@ -243,6 +252,14 @@ test("notify_user without an address sends nothing unless it is a review", async
   assert.equal((await call(notifyUser, { to: "not an email", body: "Hi" })).isError, true)
   assert.equal((await call(notifyUser, { to: "ana@example.com", body: "Hi", kind: "alert" })).isError, true)
   assert.equal(inbox.sendInbox.mock.calls.length, 0)
+})
+
+test("an urgent notice tells the agent whether a phone was alerted", async () => {
+  inbox.sendInbox.mockResolvedValue({ id: "m1", conversationId: "c7" })
+  phones.alertPhones.mockResolvedValue("Alerted 1 phone.")
+  const sent = await call(notifyUser, { body: "Done.", kind: "review", urgent: true })
+  assert.match(sent.content[0].text, /Alerted 1 phone\./)
+  assert.equal(sent.structuredContent.phones, "Alerted 1 phone.")
 })
 
 test("a refusal from the server's Inbox reaches the agent as the tool's error", async () => {

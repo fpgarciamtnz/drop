@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm"
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { dropAgentSessions } from "./agent-feed"
 import { agentDeliveries, agentEvents, agentPublications, agentTargets } from "./agent-mentions"
+import { oldPushKeys, oldPushSubscriptions } from "./push"
 import { quotaReservations } from "./quotas"
 import { abuseReports } from "./trust"
 import { skillSettings } from "./skills"
@@ -543,6 +544,8 @@ export {
   oauthConsent,
   oauthRefreshToken,
   oauthResource,
+  oldPushKeys,
+  oldPushSubscriptions,
 }
 
 export default defineDatabase({
@@ -608,6 +611,8 @@ export default defineDatabase({
     oauthRefreshToken,
     oauthResource,
     organization,
+    oldPushKeys,
+    oldPushSubscriptions,
     rateLimit,
     session,
     subscription,

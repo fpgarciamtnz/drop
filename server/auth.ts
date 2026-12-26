@@ -53,6 +53,8 @@ function auditDeletion(
   )
 }
 
+const reuseInstance = { cacheByInput: true } as const
+
 export default defineAuth(({ env, requestOrigin }) => {
   const proxied = authProxy().enabled
   const teams = teamsEnabled()
@@ -79,6 +81,7 @@ export default defineAuth(({ env, requestOrigin }) => {
     secret: env.auth.secret.unseal(),
     rateLimit: { enabled: !import.meta.dev, storage: "database" },
     route: false,
+    onAPIError: { errorURL: "/signin" },
     advanced: {
       ...(clientIpHeader ? { ipAddress: { ipAddressHeaders: [clientIpHeader] } } : {}),
       ...(requestOrigin.startsWith("https://")
@@ -211,4 +214,4 @@ export default defineAuth(({ env, requestOrigin }) => {
       oauthLog(),
     ],
   }
-})
+}, reuseInstance)

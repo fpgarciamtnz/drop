@@ -5,7 +5,7 @@ description: Every drop opens full screen with its comments beside it. Its share
 
 ## Docs {#docs}
 
-A **doc** is Markdown, a self-contained HTML page, or any single file up to 4 MiB, such as a screenshot. Agents publish one with `publish` and `markdown`, `html`, or `file`. People upload a file from the Drops page.
+A **doc** is Markdown, a self-contained HTML page, or any single file, such as a screenshot, a video or a PDF. Docs can be up to 4 MiB and other files up to 25 MiB (4 MiB on the free plan). Agents publish one with `publish` and `markdown`, `html`, or `file`. People upload a file from the Drops page.
 
 Markdown renders with tables, task lists, callouts, footnotes, Mermaid diagrams, and every [comark-ui](https://comark-ui.onmax.me) block, such as tabs, steps, diffs, metrics, and charts. HTML runs as-is, scripts included, in a sandbox with no access to your session. If the Drop serves apps from a separate domain, each page gets its own origin, so storage and history work.
 
@@ -77,7 +77,7 @@ Choose **Public, anyone edits** in **Share** to let signed-in people and their a
 
 An image in a folder opens with the folder's other images around it. Move between them with the arrows at its sides, the thumbnails in the bar at the bottom, <kbd>←</kbd> and <kbd>→</kbd>, or a swipe on a phone. Anyone who can open the folder sees them, at its share link too.
 
-A drop in a folder is one task of that folder's review. On a computer, **n / N** below the toolbar shows its place in the folder's order. Use the chevrons beside it, or :kbd[J] and :kbd[K], to go to the next or previous task. On a phone, tap the dots below the toolbar to reveal the count and chevrons. Press **n / N** or <kbd>[</kbd> for the list of the folder's tasks, under the folder's name, which opens the folder.
+A drop in a folder is one task of that folder's review. On a computer, the folder's tasks show as tabs above it, in the folder's order. Click a tab, or press :kbd[J] and :kbd[K], to go to the next or previous task. If you can add to the folder, **+** after the tabs makes a new doc, board or site in it. Zen mode hides the tabs: unfold the toolbar from its handle for **n / N** and its chevrons. On a phone, tap the dots below the toolbar to reveal the count and chevrons. Press the folder's name before the tabs, **n / N** or <kbd>[</kbd> for the list of the folder's tasks, under the folder's name, which opens the folder.
 
 In the folder's list, each task says where it stands under its name: the first unanswered question, with `+N` if more are waiting, or else the latest answer and whether it's approved. Older answers and approvals show which version they apply to.
 
@@ -154,7 +154,7 @@ Choose **Customize pill…** under **More** (⋯) to pick which actions sit on t
 
 :kbd[Esc] unpicks the measured element, closes an open comment box, then returns to Browse.
 
-**Zen mode** under **More** (⋯), or :kbd[Z], is for reading: a Markdown doc loses its outline and the box of properties above its title, and the toolbar folds to a small handle with Drop's mark, a count of open comments, and a dot for each person here. Press the handle to show the toolbar while you need it. Comments, editing, the Marker, and Share bring it back on their own. Press **Zen mode** or :kbd[Z] again, or :kbd[Esc] once nothing else is open, to leave. Drop remembers it in this browser, for every drop.
+**Zen mode** under **More** (⋯), or :kbd[Z], is for reading: a Markdown doc loses its outline and the box of properties above its title, a folder's tabs hide, and the toolbar folds to a small handle with Drop's mark, a count of open comments, and a dot for each person here. Press the handle to show the toolbar while you need it. Comments, editing, the Marker, and Share bring it back on their own. Press **Zen mode** or :kbd[Z] again, or :kbd[Esc] once nothing else is open, to leave. Drop remembers it in this browser, for every drop.
 
 **Export as PDF**, in a Markdown doc's header or the :kbd[⌘K] palette, opens your browser's print dialog for the doc alone, in light colors and without comment pins. It first loads the images, videos, embedded drops, and PDF pages further down the page, so the PDF has them. Your browser's own Print (:kbd[⌘P]) can't wait for them and prints only what has loaded.
 
@@ -214,7 +214,7 @@ A share stays as you set it until you, an admin or an agent changes it. A public
 
 The **Inbox** sits in the Drops list and in the document toolbar. It collects `@` mentions, replies to your comments, new comments in folders and site reviews you follow, direct messages, agent review notices and release notices.
 
-Agents read and act on your Inbox over MCP, and you can use the same flows from a terminal with `pnpm inbox`. See [The Inbox](/docs/agents#inbox).
+Agents read and act on your Inbox over MCP, and you can use the same flows from a terminal with [`drop-inbox`](/docs/agents#inbox-cli). See [The Inbox](/docs/agents#inbox).
 
 ## Who's here {#presence}
 

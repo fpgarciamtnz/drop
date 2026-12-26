@@ -12,6 +12,7 @@ import { sessionLink } from "../../shared/agents.ts"
 import {
   flushComments,
   objects,
+  queries,
   sql,
   state,
   migrate,
@@ -151,8 +152,8 @@ test("an upload streamed with no length is cut off at the limit, not read whole"
     }),
   )
   event.context.log = { set() {}, error() {}, warn() {} }
-  await assert.rejects(uploadFile(event), { status: 413, statusText: "The file exceeds the 4 MiB limit." })
-  assert.ok(chunks < 10, `read ${chunks} chunks`)
+  await assert.rejects(uploadFile(event), { status: 413, statusText: "The file exceeds the 25 MiB limit." })
+  assert.ok(chunks < 32, `read ${chunks} chunks`)
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM drops").get().n, 0)
 })
 
@@ -301,6 +302,21 @@ test("file size checks bound both metadata and the stored object before encoding
   objects.set("large.md", { body: new Blob([new Uint8Array(4 * MIB)]) })
   const result = await call(readFile, { id: "large" })
   assert.equal(Buffer.from(result.content[0].resource.blob, "base64").length, 4 * MIB)
+})
+
+test("read_drop still answers for a file too large to embed, and says so", async () => {
+  insertDrop("video", {
+    visibility: "private",
+    kind: "file",
+    filename: "clip.mp4",
+    blob_key: "clip",
+    size: 4 * MIB + 1,
+  })
+  const read = await call(readDrop, { id: "video" })
+  assert.ok(!read.isError, read.message)
+  assert.equal(calls.get, 0)
+  assert.ok(!read.content.some((block) => block.type === "resource"))
+  assert.match(read.content[0].text, /over the 4 MiB/)
 })
 
 test("an app file is resolved within its authorized drop, never by an arbitrary asset key", async () => {
@@ -2157,9 +2173,9 @@ test("a file without base64 gets an upload URL; curl -T creates the drop once, a
     streamed.context.params = { ticket: new URL(ticket.uploadUrl).pathname.split("/").pop() }
     await assert.rejects(
       uploadPut(streamed),
-      (error) => error.status === 413 && /exceeds the 4 MiB/.test(error.message),
+      (error) => error.status === 413 && /exceeds the 25 MiB/.test(error.message),
     )
-    assert.ok(chunks < 10, `read ${chunks} MiB`)
+    assert.ok(chunks < 32, `read ${chunks} MiB`)
     const shot = await put(ticket.uploadUrl)
     assert.equal(shot.publicationStatus, "published")
     assert.equal(shot.kind, "image")
@@ -2977,6 +2993,39 @@ test("reply with resolve: true after the agent already resolved the comment leav
   assert.ok(
     again.replies.every((item) => item.createdAt <= again.resolvedAt),
     "resolves takes back a thread someone replied to after it was resolved",
+  )
+})
+
+test("agent lists skip app paths at the top level, in folders and in Trash", async () => {
+  insertDrop("box", { kind: "folder", blob_key: null })
+  for (const [id, fields] of [
+    ["root", {}],
+    ["inside", { parent_id: "box" }],
+    ["gone", { trashed_at: Date.now(), trash_reason: "deleted" }],
+  ]) {
+    insertDrop(id, { kind: "app", blob_key: null, ...fields })
+    sql.prepare("INSERT INTO drop_files (drop_id, path, blob_key, size) VALUES (?, 'index.html', ?, 1)").run(id, id)
+  }
+  queries.length = 0
+  for (const [input, id] of [
+    [{}, "root"],
+    [{ folder: "box" }, "inside"],
+    [{ trash: true }, "gone"],
+  ]) {
+    const { drops } = (await call(listDrops, input)).structuredContent
+    assert.deepEqual(
+      drops.filter((drop) => drop.kind === "app").map((drop) => drop.id),
+      [id],
+    )
+  }
+  const folder = await call(readDrop, { id: "box" })
+  assert.deepEqual(
+    folder.structuredContent.children.map((child) => child.id),
+    ["inside"],
+  )
+  assert.equal(
+    queries.some(({ query }) => /from "drop_files"/i.test(query)),
+    false,
   )
 })
 

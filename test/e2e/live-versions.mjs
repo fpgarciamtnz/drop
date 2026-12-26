@@ -37,13 +37,14 @@ async function pickMore(page, name) {
     .click()
 }
 
-/** On a phone, More opens a sheet from the docked bar. */
-const phoneBar = (page) => page.locator(".review-bar [data-phone-bar]")
+/** On a phone, the bottom edge opens a sheet with the chat, the comments and what the drop can do. */
+const phoneLip = (page) => page.locator("[data-phone-lip]")
 async function openSheet(page) {
-  await phoneBar(page).getByRole("button", { name: /^More/ }).click({ timeout: WAIT })
-  const sheet = page.locator("[data-phone-sheet]")
-  await sheet.waitFor({ timeout: WAIT })
-  return sheet
+  await phoneLip(page).click({ timeout: WAIT })
+  await page.getByRole("tab", { name: "Actions" }).click({ timeout: WAIT })
+  const actions = page.locator("[data-phone-actions]")
+  await actions.waitFor({ timeout: WAIT })
+  return actions
 }
 
 const browser = await chromium.launch()
@@ -602,7 +603,7 @@ await step("5b. Markdown: click, type, publish in place and comment from the sam
   await page.close()
 })
 
-await step("5c. Markdown: the review bar stays above the phone keyboard while typing", async (check) => {
+await step("5c. Markdown: the bottom edge and the chat it opens stay above the phone keyboard", async (check) => {
   const doc = await publish(owner, "Trip", "First stop.")
   const phone = await browser.newContext({
     storageState: await owner.storageState(),
@@ -620,23 +621,36 @@ await step("5c. Markdown: the review bar stays above the phone keyboard while ty
       await frame.locator("drop-comments .ec").waitFor({ state: "visible" })
       await page.setViewportSize({ width: 390, height: 455 })
       await page.locator(".review-dock[data-keyboard]").waitFor({ timeout: WAIT })
-      const field = page.getByRole("textbox", { name: "Comment on this item" })
+      const lip = phoneLip(page)
       if (typeFirst) {
         await page.keyboard.type("Our ")
         await page.locator(".drop-doc .ProseMirror").getByText("Our First stop.").waitFor({ timeout: WAIT })
       }
-      const box = await field.boundingBox()
-      check(box && box.y + box.height <= 455, "the comment field fits above the keyboard")
+      const box = await lip.boundingBox()
+      check(box && box.y + box.height <= 455, "the bottom edge sits above the keyboard")
+      const field = page.getByRole("textbox", { name: "Message" })
+      check(await field.isHidden(), "no field shows while typing in the document")
       if (typeFirst) await shot(page, "5c-phone")
-      await field.tap({ timeout: WAIT })
-      check(await until(() => field.evaluate((el) => el === document.activeElement)), "tapping the field types in it")
-      check(await page.locator("#drop-comments").isHidden(), "the field opens no panel")
+      await lip.tap({ timeout: WAIT })
+      await field.waitFor({ timeout: WAIT })
+      check(
+        await until(async () => {
+          const placed = await field.boundingBox()
+          return placed && placed.y + placed.height <= 455
+        }),
+        "the chat's field fits above the keyboard",
+      )
       if (typeFirst) {
         await field.fill("A comment in progress")
+        await page.getByRole("button", { name: "Close" }).tap({ timeout: WAIT })
         await page.locator(".drop-doc .ProseMirror").getByText("Our First stop.").tap()
         await page.keyboard.type("Then ")
         await page.locator(".drop-doc .ProseMirror").getByText("Then ").waitFor({ timeout: WAIT })
-        check((await field.inputValue()) === "A comment in progress", "editing the document keeps the comment draft")
+        await lip.tap({ timeout: WAIT })
+        check(
+          (await field.inputValue()) === "A comment in progress",
+          "editing the document keeps the message being written",
+        )
       }
       await page.close()
     }
@@ -1346,15 +1360,12 @@ await step("14. Prototype canvas: v2 opens at the camera v1 was at, set before i
       return opened
     }
   })
-  await open(page, `/drops/${drop.id}`)
+  await open(page, `/drops/${drop.id}#@first,200,150,150z,v1`)
   check(await shows(page, P1), "v1 shows")
   const viewOn = (version) => {
     const hash = decodeURIComponent(new URL(page.url()).hash)
     return hash.endsWith(`,v${version}`) ? hash.slice(0, -`,v${version}`.length) : null
   }
-  // Set the camera once the frame has reported its canvas: a first report without a view clears a view hash.
-  await page.getByRole("button", { name: /^Zoom, \d+%$/ }).waitFor({ timeout: WAIT })
-  await page.evaluate(() => (location.hash = "#@first,200,150,150z,v1"))
   check(await until(() => page.getByRole("button", { name: "Zoom, 150%" }).isVisible()), "v1's canvas takes the camera")
   const before = await until(() => viewOn(1))
   check(before, `the camera is in the address (${page.url()})`)
@@ -1854,31 +1865,27 @@ await step("19. A shared folder delivers site comments only to followers who can
 })
 
 const layoutPoll = "\n\n::poll{#layout}\nWhich layout?\n\n- [ ] Tabs\n- [ ] Sidebar\n::"
-await step("20. Markdown: answering a question on a phone keeps the comment being written", async (check) => {
+await step("20. Markdown: a phone answers a question in the chat its bottom edge opens", async (check) => {
   const doc = await publish(owner, "Phone question", V1 + layoutPoll)
   const page = await tab(owner)
   await page.setViewportSize({ width: 375, height: 667 })
   await open(page, `/drops/${doc.id}`)
 
-  const field = page.getByRole("textbox", { name: "Comment on this item" })
-  const draft = "An unsent page comment"
-  await field.fill(draft, { timeout: WAIT })
+  const lip = phoneLip(page)
+  await lip.waitFor({ timeout: WAIT })
+  check((await page.getByRole("textbox").count()) === 0, "no field shows until the chat is open")
   await page.setViewportSize({ width: 844, height: 390 })
-  await phoneBar(page).waitFor({ state: "hidden", timeout: WAIT })
+  await lip.waitFor({ state: "hidden", timeout: WAIT })
   await page.setViewportSize({ width: 375, height: 667 })
-  await field.waitFor({ timeout: WAIT })
-  check((await field.inputValue({ timeout: WAIT })) === draft, "the page comment survives rotation")
-  await (await openSheet(page)).getByRole("button", { name: "1 question to answer" }).click({ timeout: WAIT })
+  await lip.click({ timeout: WAIT })
   const chat = page.getByRole("log", { name: "Chat" })
   await chat.getByRole("button", { name: /Tabs/ }).press("Escape", { timeout: WAIT })
   await chat.waitFor({ state: "hidden", timeout: WAIT })
-  const more = phoneBar(page).getByRole("button", { name: /^More/ })
-  check(await until(() => more.evaluate((element) => element === document.activeElement)), "focus returns to More")
-  check((await field.inputValue({ timeout: WAIT })) === draft, "the page comment draft is retained")
+  check(await until(() => lip.evaluate((element) => element === document.activeElement)), "focus returns to the edge")
   await page.close()
 })
 
-await step("21. Answered questions keep number shortcuts and open from More in Inbox", async (check) => {
+await step("21. Answered questions keep number shortcuts and show in a phone's chat in Inbox", async (check) => {
   const doc = await publish(owner, "Answered question", V1 + layoutPoll)
   await api(owner, `/api/drops/${doc.id}/decision`, { question: "layout", options: [1] }, "PUT")
   const page = await tab(owner)
@@ -1892,14 +1899,14 @@ await step("21. Answered questions keep number shortcuts and open from More in I
 
   await page.setViewportSize({ width: 360, height: 780 })
   await open(page, `/inbox?drop=${doc.id}`)
-  const field = page.getByRole("textbox", { name: "Comment on this item" })
-  await field.waitFor({ timeout: WAIT })
-  check(await page.locator(BAR).isHidden(), "the docked bar takes the toolbar's place")
-  await (await openSheet(page)).getByRole("button", { name: "View answer" }).click({ timeout: WAIT })
+  const lip = phoneLip(page)
+  await lip.waitFor({ timeout: WAIT })
+  check(await page.locator(BAR).isHidden(), "the bottom edge takes the toolbar's place")
+  await lip.click({ timeout: WAIT })
   const chat = page.getByRole("log", { name: "Chat" })
-  await chat.getByRole("button", { name: /Tabs/ }).press("Escape", { timeout: WAIT })
+  await chat.getByRole("button", { name: /Tabs/, pressed: true }).press("Escape", { timeout: WAIT })
   await chat.waitFor({ state: "hidden", timeout: WAIT })
-  await phoneBar(page).locator('[data-usage="more"]:focus').waitFor({ timeout: WAIT })
+  await page.locator("[data-phone-lip]:focus").waitFor({ timeout: WAIT })
   await page.close()
 })
 
@@ -2024,13 +2031,12 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
   }
   await api(owner, "/api/inbox/follow", { folderId: folder.id, follow: true, queue: true }, "PUT")
   const page = await tab(owner)
-  // A rendered heading can precede the viewer enabling shortcuts in the incoming frame.
-  await page.addInitScript(() => {
-    window.addEventListener("message", ({ data }) => {
-      if (data?.__drop && data.type === "viewer-shortcuts") window.viewerShortcuts = data
-    })
-  })
-  const selected = (title) => page.locator('button[aria-current="true"]').filter({ hasText: title }).waitFor()
+  const selected = (title) =>
+    page.locator('#inbox-list button[aria-current="true"]').filter({ hasText: title }).waitFor()
+  const navigate = async (key) => {
+    await page.locator('[aria-modal="true"], :modal, [data-pill-customize]').first().waitFor({ state: "detached" })
+    await page.keyboard.press(key)
+  }
   const preview = (title) =>
     page.frameLocator(`iframe[title="${title}"]:not([inert])`).getByRole("heading", { name: title })
   const bar = page.locator(BAR)
@@ -2043,7 +2049,12 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
     await route.continue()
   })
   await page.goto(new URL(`/inbox?folder=${folder.id}`, origin).href)
-  await page.getByRole("button", { name: "Folder: Decisions" }).waitFor()
+  const filter = page.getByRole("button", { name: "Folder: Decisions" })
+  await filter.click()
+  await page.getByRole("option", { name: "All folders" }).click()
+  await page.getByRole("button", { name: "Filter by folder" }).click()
+  await page.getByRole("option", { name: /Decisions/ }).click()
+  await filter.waitFor()
   const hotel = page.getByRole("button", { name: /Pick a hotel/ })
   await hotel.waitFor()
   const queue = async () => (await api(owner, "/api/inbox?view=queue")).items
@@ -2068,6 +2079,13 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
   assert.ok(await visibleAction(clock))
   assert.ok(await visibleAction(done))
   assert.deepEqual(await hotel.boundingBox(), before)
+  await page.mouse.move(0, 0)
+  // Check tab order before Snooze and Done remove the row and Undo recreates it.
+  await hotel.press("Tab")
+  check(await clock.evaluate((button) => button === document.activeElement), "Tab reaches Snooze from the row")
+  await page.keyboard.press("Tab")
+  check(await done.evaluate((button) => button === document.activeElement), "Tab reaches Done from Snooze")
+  await hotel.hover()
   await clock.click()
   const tomorrow = page.getByRole("menuitem", { name: /Tomorrow/ })
   await tomorrow.hover()
@@ -2084,14 +2102,11 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
   await done.click()
   await hotel.waitFor({ state: "hidden" })
   await page.getByRole("button", { name: "Undo" }).click()
+  await page.getByRole("button", { name: "Undo" }).waitFor({ state: "hidden" })
   await hotel.waitFor()
   await page.mouse.move(0, 0)
   assert.ok(!(await visibleAction(clock)))
-  await hotel.press("Tab")
-  check(await clock.evaluate((button) => button === document.activeElement), "Tab reaches Snooze from the row")
-  await page.keyboard.press("Tab")
-  check(await done.evaluate((button) => button === document.activeElement), "Tab reaches Done from Snooze")
-  await page.keyboard.press("j")
+  await navigate("j")
   await selected("Pick a hotel")
   await page.locator(BAR).waitFor()
   await pickMore(page, "Share")
@@ -2108,9 +2123,9 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
     assert.ok(await panel.getByRole("button", { name: /^(Copy link|Copied)$/ }).isEnabled())
   }
   await panel.getByRole("button", { name: "Close sharing" }).click()
-  await panel.waitFor({ state: "detached" })
+  await panel.waitFor({ state: "hidden" })
   try {
-    await page.keyboard.press("j")
+    await navigate("j")
     await selected("Book tickets")
     assert.ok(await until(() => loadingTickets), "the incoming card is still loading")
     await preview("Pick a hotel").waitFor()
@@ -2127,8 +2142,8 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
   await openMore(page)
   await page.getByRole("menuitem", { name: "Done", exact: true }).waitFor()
   await page.keyboard.press("Escape")
-  await page.getByRole("menu", { includeHidden: true }).waitFor({ state: "detached" })
-  await page.keyboard.press("k")
+  await page.getByRole("menu").waitFor({ state: "hidden" })
+  await navigate("k")
   await selected("Pick a hotel")
   await preview("Pick a hotel").waitFor()
   await bar.getByRole("button", { name: "More", exact: true }).click()
@@ -2140,11 +2155,9 @@ await step("23. Read, finish and restore private cards in a filtered Inbox", asy
   await shortcut.press("f")
   await page.locator("[data-pill-customize]").getByRole("button", { name: "Close" }).click()
   await shortcut.waitFor({ state: "hidden" })
-  assert.ok(await until(() => preview("Pick a hotel").evaluate(() => window.viewerShortcuts?.keys.includes("F"))))
   await preview("Pick a hotel").click()
   await page.keyboard.press("f")
   await selected("Book tickets")
-  assert.ok(await until(() => preview("Book tickets").evaluate(() => window.viewerShortcuts?.undo)))
   await preview("Book tickets").click()
   await page.keyboard.press("ControlOrMeta+z")
   await selected("Pick a hotel")

@@ -1,5 +1,5 @@
 import { commentAnchor } from "#shared/comment-anchor"
-import { and, count, desc, eq, inArray, like, or, type SQL, sql } from "drizzle-orm"
+import { and, count, desc, eq, gt, inArray, like, or, type SQL, sql } from "drizzle-orm"
 import { HTTPError } from "vite-hub/server"
 import * as v from "valibot"
 import type {
@@ -778,16 +778,38 @@ async function removeQueuedComments(pending: typeof commentCleanup.$inferSelect)
   }
 }
 
-export async function drainCommentCleanup() {
-  const pending = await db.select().from(commentCleanup).orderBy(commentCleanup.createdAt).limit(20)
-  for (const item of pending) {
-    try {
-      await removeQueuedComments(item)
-      await db.delete(commentCleanup).where(eq(commentCleanup.dropId, item.dropId))
-    } catch (error) {
-      background.error({ action: "comment-cleanup", drop: item.dropId, error: String(error) })
+const COMMENT_DRAIN_PAGE = 20
+
+export async function drainCommentCleanup(pages = 1) {
+  let after = ""
+  for (let page = 0; page < pages; page++) {
+    const pending = await db
+      .select()
+      .from(commentCleanup)
+      .where(gt(commentCleanup.dropId, after))
+      .orderBy(commentCleanup.dropId)
+      .limit(COMMENT_DRAIN_PAGE)
+    await removeComments(pending)
+    if (pending.length < COMMENT_DRAIN_PAGE) return
+    after = pending.at(-1)!.dropId
+  }
+}
+
+const COMMENT_CLEANUP_WORKERS = 8
+
+export async function removeComments(pending: (typeof commentCleanup.$inferSelect)[]) {
+  const queue = [...pending]
+  const work = async () => {
+    for (let item = queue.shift(); item; item = queue.shift()) {
+      try {
+        await removeQueuedComments(item)
+        await db.delete(commentCleanup).where(eq(commentCleanup.dropId, item.dropId))
+      } catch (error) {
+        background.error({ action: "comment-cleanup", drop: item.dropId, error: String(error) })
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(COMMENT_CLEANUP_WORKERS, queue.length) }, work))
 }
 
 export function openCounts(ids: string[]) {

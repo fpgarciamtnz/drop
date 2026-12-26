@@ -2,6 +2,7 @@ import { createCommentInk, createCommentTargets, createCommentText } from "vite-
 import ACTIVITY_CSS from "./comment-activity.css?raw"
 import THEME from "./theme.css?raw"
 import { APP_KEY } from "./app-keys"
+import { documentFontFaces } from "./document-fonts"
 import { prependToHead } from "./html-head"
 import { CAPTURE } from "./viewport-capture"
 import { MEASURE, MEASURE_CSS, measureColors } from "./measure"
@@ -15,7 +16,7 @@ import { commentLeaveMs } from "vite-hub/ui/headless"
 
 const FONTS = `--font-sans: "Geist", ui-sans-serif, system-ui, sans-serif; --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;`
 
-export const THEME_CSS = `@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..600&display=swap");
+export const themeCss = () => `${documentFontFaces()}
 ${THEME}
 :root { ${FONTS} }
 html { background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
@@ -1434,7 +1435,16 @@ const ANNOTATOR_SCRIPT = String.raw`(() => {
     box.dataset.draftComposer = "";
     box.innerHTML = '<span class="drop-draft-lead"><span class="drop-draft-tag">Draft</span></span><div class="drop-draft-body"><div class="drop-draft-notes"></div></div><span class="drop-draft-hint" aria-hidden="true">↵ Save · Esc</span>';
     after.after(box);
-    openDraft({ op: "add", anchor }, box.querySelector(".drop-draft-notes"), "", { box });
+    const write = { op: "add", anchor };
+    if (anchor.kind === "block" && anchor.key.length >= 120) {
+      const prefix = anchor.key.slice(0, 120);
+      write.uniquePrefix = !draftTops().some((top) => {
+        if (top === after || top.matches("section.drop-draft[data-draft]")) return false;
+        const key = draftKey(draftText(top));
+        return key !== anchor.key && key.startsWith(prefix);
+      });
+    }
+    openDraft(write, box.querySelector(".drop-draft-notes"), "", { box });
   }
   function editDraft(section) {
     const body = section.querySelector(":scope > .drop-draft-body[data-draft-source]");
@@ -2495,6 +2505,13 @@ const ANNOTATOR_SCRIPT = String.raw`(() => {
     if (m.type === "app-keys") appKeys = Array.isArray(m.keys) ? m.keys : [];
     if (m.type === "pen") setPen(m);
     if (m.type === "swipe") { swipeOn = m.on === true; if (!swipeOn) stopSwipe(); }
+    // The only listener here that can stop a scroll, so it is on the page just while Drop takes the pull.
+    if (m.type === "pull") {
+      const zone = Number(m.zone) > 0 ? Number(m.zone) : 0;
+      if (!zone !== !pullZone) window[zone ? "addEventListener" : "removeEventListener"]("touchmove", pullMove, { passive: false });
+      pullZone = zone;
+      if (!zone) pull = null;
+    }
     if (m.type === "selection-scope" && m.scope !== selectionScope) { selectionScope = m.scope; cursors.resetSelection(); }
     // Other people's cursors on this page, from Drop's presence room, and whether this reader shares theirs.
     if (m.type === "cursors" && Array.isArray(m.cursors)) {
@@ -2649,6 +2666,47 @@ const ANNOTATOR_SCRIPT = String.raw`(() => {
   }, { passive: true });
   window.addEventListener("touchend", (e) => { if (swiping) touchAt(e, "end"); swiping = false; }, { passive: true, capture: true });
   window.addEventListener("touchcancel", stopSwipe, { passive: true, capture: true });
+  // On a phone, a finger that starts in the bottom of the page and goes up pulls Drop's chat over it, as the home
+  // gesture does: the page reports the finger and gives up that scroll. A tap, a press, a sideways or downward drag
+  // stay the page's, and so does a drag from a field, a canvas or a block that scrolls on its own.
+  let pullZone = 0, pull = null;
+  const PULLS = "input, textarea, select, [contenteditable]:not([contenteditable='false']), canvas, video, audio, iframe, embed, object, [draggable='true'], [role='slider'], :popover-open, dialog[open]";
+  function takesPull(start) {
+    for (let el = start; el; el = el.parentElement || (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null)) {
+      if (!(el instanceof Element)) continue;
+      try { if (el.matches(PULLS)) return true; } catch {}
+      if (el === document.scrollingElement || el === document.body) continue;
+      const style = getComputedStyle(el);
+      if (!/auto|manipulation|pan-y/.test(style.touchAction)) return true;
+      if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(style.overflowY)) return true;
+    }
+    return false;
+  }
+  const pullAt = (phase, y, e) => post({ type: "pull", phase, y, at: e.timeStamp });
+  const stopPull = (e) => { if (pull?.held) pullAt("cancel", 0, e); pull = null; };
+  const pullMove = (e) => {
+    if (!pull) return;
+    const t = e.touches[0];
+    if (e.touches.length !== 1 || !t) return stopPull(e);
+    if (!pull.held) {
+      const dx = t.clientX - pull.x, dy = t.clientY - pull.y;
+      if (!dx && !dy) return;
+      if (dy >= 0 || -dy < Math.abs(dx) || e.defaultPrevented || !e.cancelable) return void (pull = null);
+      pull.held = true;
+      stopSwipe();
+      pullAt("start", pull.y, e);
+    }
+    if (e.cancelable) e.preventDefault();
+    pullAt("move", t.clientY, e);
+  };
+  window.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    pull = pullZone && e.touches.length === 1 && t.clientY >= innerHeight - pullZone && tool === "browse" && !zoom && (visualViewport?.scale ?? 1) <= 1 && getSelection().isCollapsed && !takesPull(e.composedPath()[0])
+      ? { x: t.clientX, y: t.clientY, held: false }
+      : null;
+  }, { passive: true, capture: true });
+  window.addEventListener("touchend", (e) => { if (pull?.held) pullAt("end", e.changedTouches[0]?.clientY ?? 0, e); pull = null; }, { passive: true, capture: true });
+  window.addEventListener("touchcancel", stopPull, { passive: true, capture: true });
   window.addEventListener("resize", () => { render(); redraw(); });
   // A prototype's canvas moves its items with transforms, which no observer reports: its picker says when, each frame.
   document.addEventListener("canvasmove", () => { if (markers.length || drawn) repositionCanvas(); });
@@ -2925,7 +2983,7 @@ export const withVariantBar = (document: string, version?: string) =>
   )
 
 export function embedDocument(html: string, dark: boolean): string {
-  const theme = usesDropTheme(html) ? `<style data-drop-theme>${THEME_CSS}</style>` : ""
+  const theme = usesDropTheme(html) ? `<style data-drop-theme>${themeCss()}</style>` : ""
   return prependToHead(
     withPicker(html),
     `<script>${OPAQUE_ORIGIN_SHIM}</script>${theme}<script>document.documentElement.classList.toggle("dark", ${dark});</script>`,
@@ -2965,7 +3023,7 @@ export function injectRuntime(html: string, dark: boolean, inset = 0, authored =
   const theme =
     authored && !usesDropTheme(html)
       ? ""
-      : `<style data-drop-theme>${THEME_CSS}</style><script>document.documentElement.classList.toggle("dark", ${dark});document.documentElement.classList.toggle("light", ${!dark});</script>`
+      : `<style data-drop-theme>${themeCss()}</style><script>document.documentElement.classList.toggle("dark", ${dark});document.documentElement.classList.toggle("light", ${!dark});</script>`
   const pngBridge =
     viewerOrigin && viewerOrigin !== "null"
       ? `<script>document.addEventListener("drop:download-png", (event) => {

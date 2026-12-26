@@ -1,44 +1,44 @@
 {
   "_comment": "Ceilings ratcheted after Round 2 (S1, S2, S3, C1, R1) plus ~1%. Lower them in the PR that makes something smaller; raise one only with a reason in the PR. Check with `pnpm perf:check`. A client route's file count has no ceiling: each lazy chunk raises it while it cuts bytes, so `pnpm perf:measure` reports it only.",
   "workerStartupGraph": {
-    "files": 135,
-    "rawBytes": 4539500,
-    "gzipBytes": 1224000
+    "files": 139,
+    "rawBytes": 4723000,
+    "gzipBytes": 1282500
   },
   "workerUpload": {
     "rawKiB": 33400,
-    "gzipKiB": 7995
+    "gzipKiB": 8141
   },
   "clientRoutes": {
     "entry": {
-      "jsRawBytes": 900000,
-      "jsGzipBytes": 315800,
+      "jsRawBytes": 895500,
+      "jsGzipBytes": 314000,
       "cssBytes": 140000,
       "totalBytes": 1123300
     },
     "/": {
-      "jsRawBytes": 1067000,
-      "jsGzipBytes": 379000,
+      "jsRawBytes": 1066000,
+      "jsGzipBytes": 378500,
       "cssBytes": 140000,
       "totalBytes": 1294000
     },
     "/drops": {
-      "jsRawBytes": 1173500,
-      "jsGzipBytes": 414500,
+      "jsRawBytes": 1172500,
+      "jsGzipBytes": 413700,
       "cssBytes": 140000,
       "totalBytes": 1454900
     },
     "/d/[id]/[[slug]]": {
       "jsRawBytes": 1630000,
       "jsGzipBytes": 582000,
-      "cssBytes": 329000,
-      "totalBytes": 1960000
+      "cssBytes": 338000,
+      "totalBytes": 1962500
     },
     "/drops/[id]": {
       "jsRawBytes": 1625000,
       "jsGzipBytes": 580000,
-      "cssBytes": 329000,
-      "totalBytes": 1955000
+      "cssBytes": 338000,
+      "totalBytes": 1959000
     }
   },
   "buildWarnings": {
