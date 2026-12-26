@@ -19,12 +19,15 @@ import {
 
 const { childReviews, findDrop, findDropAt, listDrops, listFolder, searchEverything } =
   await import("../../server/utils/drops.ts")
+const { reviewPreflight, sitesFor } = await import("../../server/utils/review.ts")
 const { folderComments } = await import("../../server/utils/folder-comments.ts")
 const { addReply, addThread } = await import("../../server/utils/comments.ts")
 const { unseenOn } = await import("../../server/utils/seen.ts")
 const { labelsOf } = await import("../../server/utils/labels.ts")
 const { default: comments } = await import("../../server/comments.ts")
 const { requireBlobAccess } = await import("../../server/utils/content-access.ts")
+const { default: listHandler } = await import("../../server/api/drops/index.get.ts")
+const { default: treeHandler } = await import("../../server/api/drops/tree.get.ts")
 const { default: detailHandler } = await import("../../server/api/drops/[id].get.ts")
 const { DAY_MS } = await import("../../shared/expiry.ts")
 
@@ -46,6 +49,28 @@ const navigation = {
   "sec-fetch-dest": "document",
 }
 const fileQueries = () => queries.filter(({ query }) => /from "drop_files"/i.test(query))
+
+test("site review preflight and discovery look up exact and wildcard addresses without scanning drops", async () => {
+  const origin = "https://preview.example.org"
+  insertDrop("exact", { kind: "site", site_url: origin, blob_key: null, updated_at: 2 })
+  insertDrop("preview", { kind: "site", site_url: "https://*.example.org", blob_key: null })
+  const request = event("/api/review/comments", "OPTIONS")
+  request.req.headers.set("origin", origin)
+  queries.length = 0
+  assert.equal((await reviewPreflight(request)).status, 204)
+  const reviews = await sitesFor(origin, who)
+  assert.deepEqual(
+    reviews.map(({ site }) => site.id),
+    ["exact", "preview"],
+  )
+  const reads = queries.filter(({ params }) => params.includes(origin))
+  assert.equal(reads.length, 2)
+  for (const read of reads) {
+    const plan = planOf(read)
+    assert.match(plan, /SEARCH drops USING INDEX drops_site_url_idx/, plan)
+    assert.doesNotMatch(plan, /SCAN drops\b/, plan)
+  }
+})
 
 test("a list reads the files of the apps it shows, through their index, in statements under D1's 100 bindings", async () => {
   for (let i = 0; i < 130; i++) {
@@ -75,6 +100,48 @@ test("a list reads the files of the apps it shows, through their index, in state
     const plan = planOf(read)
     assert.match(plan, /SEARCH drop_files USING (COVERING )?INDEX drop_files_path_idx/, plan)
     assert.doesNotMatch(plan, /SCAN drop_files/, plan)
+  }
+})
+
+test("dashboard lists keep page links and file counts without sending app assets", async () => {
+  insertDrop("app", { kind: "app", blob_key: null })
+  insertFiles("app", ["index.html", "z.js", "a/page.html", "other.HTML", "also.htm", "icon.svg"])
+  state.who = who
+  const [full] = await listHandler(event("/api/drops"))
+  const [compact] = await listHandler(event("/api/drops?omit=assets"))
+  assert.deepEqual(compact, { ...full, paths: ["a/page.html", "index.html"], fileCount: 6 })
+  const tree = await treeHandler(event("/api/drops/tree?omit=assets"))
+  assert.deepEqual(tree.drops, [compact])
+  assert.match(planOf(fileQueries().at(-1)), /SEARCH drop_files USING COVERING INDEX drop_files_path_idx/)
+})
+
+test("opening a folder skips app files while its sidebar keeps the pages", async () => {
+  insertDrop("folder", { kind: "folder", blob_key: null, share: "private" })
+  insertDrop("app", { kind: "app", parent_id: "folder", blob_key: null, updated_at: 4 })
+  insertDrop("doc", { parent_id: "folder", updated_at: 3 })
+  insertFiles("app", ["index.html", "assets/main.js"])
+  const read = (suffix) => {
+    const request = event(`/api/drops/folder${suffix}`)
+    request.context.params = { id: "folder" }
+    return detailHandler(request)
+  }
+  state.who = who
+  const full = await read("")
+  assert.deepEqual(full.children[0].paths, ["assets/main.js", "index.html"])
+  queries.length = 0
+  const compact = await read("?omit=content")
+  assert.equal(fileQueries().length, 0)
+  assert.deepEqual(compact.children, [{ ...full.children[0], paths: [] }, full.children[1]])
+  assert.deepEqual((await read("?omit=assets")).children, full.children)
+  const [sidebar, other] = await Promise.all([
+    listHandler(event("/api/drops?folder=folder&omit=assets")),
+    listDrops(mate, event("/api/drops?omit=assets")),
+  ])
+  assert.deepEqual(sidebar, [{ ...full.children[0], paths: ["index.html"], fileCount: 2 }, full.children[1]])
+  assert.deepEqual(other, [])
+  for (const viewer of [mate, null]) {
+    state.who = viewer
+    await assert.rejects(read("?omit=content"), { status: 404 })
   }
 })
 
@@ -261,21 +328,65 @@ test("GET /api/drops/:id supports ?omit=content, keeps folderReview on ?prefetch
   assert.equal(prefetched.content, "# Source")
 })
 
+const pageMeta = {
+  kind: "page",
+  selector: "",
+  ox: 0,
+  oy: 0,
+  ow: 0,
+  oh: 0,
+  quote: null,
+  label: null,
+  page: null,
+  elementX: null,
+  elementY: null,
+}
+
+test("folder comments batch only readable pinned versions and keep the latest available pin per target", async () => {
+  addMate()
+  insertDrop("folder", { kind: "folder", blob_key: null })
+  const pin = (id, version) =>
+    insertDrop(`link-${id}-${version}`, {
+      kind: "link",
+      blob_key: null,
+      parent_id: "folder",
+      site_url: `https://drop.example/d/${id}?v=${version}`,
+    })
+  for (let i = 0; i < 120; i++) {
+    const id = `target-${i}`
+    insertDrop(id, { version: 4, share: i === 3 ? "private" : "public" })
+    if (i !== 2) insertVersion(id, 1)
+    pin(id, 1)
+    if (i < 4) {
+      const thread = await addThread(await findDrop(id), {
+        fields: pageMeta,
+        body: id,
+        author: { id: "owner", name: "Owner" },
+      })
+      sql.prepare("UPDATE vitehub_comment_threads SET created_at = ?, revision = 1 WHERE id = ?").run(i, thread.id)
+    }
+  }
+  insertVersion("target-0", 2)
+  pin("target-0", 2)
+  pin("target-0", 3)
+  const folder = await findDrop("folder")
+  queries.length = 0
+  const { comments } = await folderComments(folder, mate, event("/api/drops/folder/folder-comments"))
+  assert.deepEqual(
+    comments.map(({ drop }) => [drop.title, drop.version]),
+    [
+      ["target-1 v1", 1],
+      ["target-0 v2", 2],
+    ],
+  )
+  const lookups = queries.filter(({ query }) => query.includes('from "drop_versions"'))
+  assert.equal(lookups.length, 1)
+  assert.ok(lookups[0].params.length <= 100)
+  assert.equal(sql.prepare(lookups[0].query).all(...lookups[0].params).length, 119)
+})
+
 test("childReviews and folderComments batch DB queries instead of N+1", async () => {
   insertDrop("folder", { kind: "folder", blob_key: null, share: "public" })
-  const pageMeta = {
-    kind: "page",
-    selector: "",
-    ox: 0,
-    oy: 0,
-    ow: 0,
-    oh: 0,
-    quote: null,
-    label: null,
-    page: null,
-    elementX: null,
-    elementY: null,
-  }
   for (let i = 0; i < 5; i++) {
     insertDrop(`target-${i}`, { title: `Target ${i}`, share: "public" })
     insertDrop(`link-${i}`, {
