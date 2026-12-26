@@ -1,10 +1,14 @@
 import { InkSchema } from "vite-hub/comments/anchor"
 import * as v from "valibot"
-import { APP_KEYS } from "./app-keys"
 import { DRAFT_ID, DraftAnchor } from "./draft-blocks"
 import { MAX_PAGE_PROMPT, PageActionId } from "./page-actions"
 import { MAX_QUIZ_BLOCKS, QuizAnswerInput, QuizId } from "./quiz"
 import { ImageKeySchema, MAX_ANSWER_TEXT, MoveChangesSchema, QuoteContextSchema, ReviewElementFields } from "./schemas"
+
+const APP_KEYS = ["new_tab", "close_tab", "next_tab", "previous_tab"] as const
+export type AppKey = (typeof APP_KEYS)[number]
+
+export const isAppKey = (key: string): key is AppKey => APP_KEYS.some((item) => item === key)
 
 export const PresenceSelection = v.pipe(
   v.object({

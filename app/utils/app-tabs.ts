@@ -5,6 +5,7 @@ export interface AppTab {
 }
 
 export interface AppTabs {
+  account: string
   tabs: AppTab[]
   active: string
   next?: { id: string; path: string; closing?: string }
@@ -19,16 +20,21 @@ export const removeTab = (state: AppTabs, id: string | undefined): AppTabs => ({
   tabs: state.tabs.filter((tab) => tab.id !== id),
 })
 
-export function visitPage({ tabs, active, next }: AppTabs, path: string, owner?: string): AppTabs {
+export const claimTabs = (state: AppTabs, account: string): AppTabs =>
+  state.account === account
+    ? state
+    : { account, tabs: state.tabs.filter((tab) => tab.id === state.active), active: state.active }
+
+export function visitPage({ account, tabs, active, next }: AppTabs, path: string, owner?: string): AppTabs {
   const has = (id?: string) => tabs.some((tab) => tab.id === id)
   const landed = next?.path === path && has(next.id) ? next : undefined
   const id = owner && has(owner) ? owner : (landed?.id ?? active)
   if (!has(id)) {
     const tab = createTab(path)
-    return { tabs: [...tabs, tab], active: tab.id }
+    return { account, tabs: [...tabs, tab], active: tab.id }
   }
   const moved = tabs.map((tab) => (tab.id === id ? { ...tab, path } : tab))
-  return removeTab({ tabs: moved, active: id }, landed?.closing)
+  return removeTab({ account, tabs: moved, active: id }, landed?.closing)
 }
 
 const pageKey = (path: string) => {
@@ -37,10 +43,10 @@ const pageKey = (path: string) => {
   return drop ? `${drop}@${url.searchParams.get("v") ?? ""}` : url.pathname + url.search
 }
 
-export function launchPage({ tabs }: AppTabs, path: string): AppTabs {
+export function launchPage({ account, tabs }: AppTabs, path: string): AppTabs {
   const open = tabs.find((tab) => pageKey(tab.path) === pageKey(path))
   const tab = open ? { ...open, path } : createTab(path)
-  return { tabs: open ? tabs.map((item) => (item === open ? tab : item)) : [...tabs, tab], active: tab.id }
+  return { account, tabs: open ? tabs.map((item) => (item === open ? tab : item)) : [...tabs, tab], active: tab.id }
 }
 
 export function tabBeside({ tabs, active }: AppTabs, step: number) {

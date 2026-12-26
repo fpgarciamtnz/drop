@@ -3,6 +3,7 @@ import { execFile } from "node:child_process"
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { chromium } from "playwright"
 
 // DROP_URL=http://127.0.0.1:3027 node test/e2e/app-window.mjs installs a local Drop as an app in the Chrome on this
@@ -10,7 +11,8 @@ import { chromium } from "playwright"
 // asks whether the app may open web+drop links, check Remember and press Allow within a minute. Drop runs as built for VPS with
 // DROP_TEST_SIGNIN=true (email sign-up) on an empty database. It opens windows: only a headed Chrome has app windows. A link from another
 // program is Chrome started again with the link, as the system does. CHROME=<path> names the Chrome to start and
-// SHOTS=<dir> saves screenshots. Let it finish: it uninstalls the app at the end, and an app left behind keeps its
+// SHOTS=<dir> saves screenshots. The last checks sign up a second account: pass the server's DROP_DATABASE_URL, or choose
+// Anyone for sign-ups in its Console first. Let it finish: it uninstalls the app at the end, and an app left behind keeps its
 // shortcuts and answers `web+drop:` links, so the system asks which app to use. Exit 1 when a check failed.
 const origin = new URL(process.env.DROP_URL ?? "http://127.0.0.1:3027")
 assert.ok(["127.0.0.1", "localhost"].includes(origin.hostname), "Run it against a local Drop: it signs up an account")
@@ -77,12 +79,26 @@ context.setDefaultTimeout(WAIT)
 const cdp = await context.newCDPSession(context.pages()[0])
 const fromOutside = (path) => execFile(executable, [`--user-data-dir=${profile}`, at(path)], () => {})
 
-async function run() {
-  await api("/api/auth/sign-up/email", {
+// As test/e2e/live-versions.mjs does: the row the Console writes when an admin chooses Anyone for sign-ups.
+function openSignUps() {
+  if (!process.env.DROP_DATABASE_URL) return
+  const database = new DatabaseSync(process.env.DROP_DATABASE_URL.replace(/^file:/, ""))
+  database
+    .prepare(
+      "INSERT OR REPLACE INTO verification (id, identifier, value, expires_at) VALUES ('open-sign-ups', 'vitehub-sign-up-mode', 'open', 253402214400000)",
+    )
+    .run()
+  database.close()
+}
+const signUp = () =>
+  api("/api/auth/sign-up/email", {
     name: "App",
     email: `app-${crypto.randomUUID()}@example.test`,
     password: "app-window-password",
   })
+
+async function run() {
+  await signUp()
   const drops = {}
   for (const title of ["Alpha", "Bravo", "Charlie", "Delta"])
     drops[title] = await api("/api/drops", {
@@ -180,25 +196,25 @@ async function run() {
     "with the setting off, a link stays in the browser",
   )
 
-  const isolated = async () =>
-    (await tabs.count()) === 1 &&
-    !(await titles()).includes("Bravo") &&
-    !(await page.evaluate(() => sessionStorage.getItem("drop-app-tabs") ?? "")).includes(drops.Bravo.id)
+  const count = async () => (await tabs.count()) === 1 && !/Bravo/.test(await titles())
   await page.getByRole("button", { name: "Account menu" }).click()
   await page.getByRole("menuitem", { name: "Sign out" }).click()
-  await page.waitForURL(at("/home"))
-  check(await isolated(), "signing out clears background tabs and their stored links")
-  await page.reload()
+  await page.waitForURL("**/home")
+  check(await until("one tab", count), "signing out closes the other tabs")
+  await page.reload({ waitUntil: "domcontentloaded" })
   await tabs.first().waitFor()
-  check(await isolated(), "a reload after sign-out cannot restore the private tab")
-  await api("/api/auth/sign-up/email", {
-    name: "Second",
-    email: `second-${crypto.randomUUID()}@example.test`,
-    password: "app-window-password",
-  })
+  check(await count(), "a reload doesn't bring them back")
+  openSignUps()
+  await signUp()
   await page.goto(at("/drops"))
   await tabs.first().waitFor()
-  check(await isolated(), "another account starts with its own tabs")
+  await page.keyboard.press(`${modifier}+t`)
+  check(await shows("Drops | Drops", "Drops"), "another account starts with its own tabs")
+  await context.clearCookies()
+  await signUp()
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await tabs.first().waitFor()
+  check(await until("one tab", count), "an account changed elsewhere doesn't get the last one's tabs")
 }
 
 try {

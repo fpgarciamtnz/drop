@@ -2,7 +2,7 @@
 import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url"
 
 useUiUsageEnabled()
-const showTabs = useMediaQuery(APP_TABS_WINDOW)
+const { shown: showTabs } = useAppBar()
 const { entries: unsent, heldIds: held } = useCommentsOutbox()
 const { docked } = useCommentsRecovery()
 
@@ -34,7 +34,7 @@ useHead({ link: [{ rel: "preload", as: "font", type: "font/woff2", href: geist, 
     <QuotaNotice />
     <StatusNote />
     <div class="app-tabs bg-muted">
-      <ClientOnly><LazyAppTabs v-if="showTabs" /></ClientOnly>
+      <LazyAppTabs v-if="showTabs" />
     </div>
     <LazyCommentsRecovery v-if="!docked && (unsent.length || held.length)" />
     <NuxtLayout>

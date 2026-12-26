@@ -1,12 +1,16 @@
-import type { AppTabs } from "~/utils/app-tabs"
-import type { AppKey } from "#shared/app-keys"
-import { saveTabs, storedTabs } from "~/lib/app-tabs-storage.client"
+import type { AppKey } from "#shared/frame-messages"
+import { saveTabs, storedTabs } from "../lib/app-tabs-storage.client"
 
 export const useAppTabs = createGlobalState(() => {
   const router = useRouter()
-  const state = shallowRef<AppTabs>({ tabs: [], active: "" })
+  const state = shallowRef(storedTabs())
+  watch(state, saveTabs, { flush: "sync" })
   const tabs = computed(() => state.value.tabs)
   const active = computed(() => state.value.active)
+  const account = shallowRef<string>()
+  const shown = computed(() =>
+    account.value === state.value.account ? tabs.value : tabs.value.filter((tab) => tab.id === active.value),
+  )
 
   const claimEntry = () => history.replaceState({ ...history.state, appTab: active.value }, "")
   function rename(id: string, change: { path?: string; title?: string }) {
@@ -41,39 +45,42 @@ export const useAppTabs = createGlobalState(() => {
     else state.value = removeTab(state.value, id)
   }
 
-  const tabsShown = useMediaQuery(APP_TABS_WINDOW)
-  const several = computed(() => tabs.value.length > 1)
-  const enabledKeys = computed<AppKey[]>(() => {
-    if (!tabsShown.value) return []
-    return several.value ? ["new_tab", "close_tab", "next_tab", "previous_tab"] : ["new_tab"]
-  })
+  const { shown: barShown, keys, onPress } = useAppBar()
+  const fits = useMediaQuery(APP_TABS_WINDOW)
+  const several = computed(() => shown.value.length > 1)
+  watch(
+    [fits, several],
+    ([bar, more]) => {
+      barShown.value = bar
+      if (!bar) keys.value = []
+      else keys.value = more ? ["new_tab", "close_tab", "next_tab", "previous_tab"] : ["new_tab"]
+    },
+    { immediate: true, flush: "sync" },
+  )
   function press(key: AppKey) {
-    if (!enabledKeys.value.includes(key)) return false
+    if (!keys.value.includes(key)) return false
     if (key === "new_tab") open()
     else if (key === "close_tab") close(active.value)
     else void select(tabBeside(state.value, key === "next_tab" ? 1 : -1)!.id)
     return true
   }
-  function relay(key: AppKey) {
-    if (import.meta.client && navigator.userActivation.isActive) press(key)
+  onPress((key) => void press(key))
+
+  function followAccount() {
+    const { data: me, status } = useMe()
+    watch(
+      [() => me.value?.id ?? "", status],
+      ([id, now]) => {
+        if (now !== "success" && (now !== "idle" || account.value === undefined)) return
+        account.value = id
+        state.value = claimTabs(state.value, id)
+      },
+      { immediate: true, flush: "sync" },
+    )
   }
 
   function start() {
-    const { data: me } = useNuxtData<{ id: string } | null>(keys.me)
-    const account = computed(() => me.value?.id ?? "")
-    let before = storedTabs(account.value)
-    state.value = before
-    watch(state, (value) => saveTabs(account.value, value), { flush: "sync" })
-    watch(
-      account,
-      () => {
-        // A late launch callback must also forget the previous account's snapshot.
-        before = { tabs: [], active: "" }
-        state.value = before
-        visit(HOME_TAB)
-      },
-      { flush: "sync" },
-    )
+    const before = state.value
     router.afterEach((to, _, failure) => {
       if (!failure) visit(to.fullPath)
     })
@@ -86,13 +93,14 @@ export const useAppTabs = createGlobalState(() => {
       },
       { immediate: true },
     )
+    followAccount()
     return function launched() {
-      if (!before.tabs.length) return
+      if (!before.tabs.length || before.account !== state.value.account) return
       state.value = launchPage(before, router.currentRoute.value.fullPath)
       rename(active.value, { title: title.value?.replace(/ · Drop$/, "") || "Drop" })
       claimEntry()
     }
   }
 
-  return { tabs, active, keys: enabledKeys, select, open, close, press, relay, start }
+  return { tabs: shown, active, select, open, close, press, start }
 })

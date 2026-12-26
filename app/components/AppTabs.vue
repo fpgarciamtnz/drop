@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AppKey } from "#shared/app-keys"
+import type { AppKey } from "#shared/frame-messages"
 
 const router = useRouter()
 const { tabs, active, select, open, close, press } = useAppTabs()

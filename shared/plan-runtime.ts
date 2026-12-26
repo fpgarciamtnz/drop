@@ -1,7 +1,6 @@
 import { createCommentInk, createCommentTargets, createCommentText } from "vite-hub/comments/anchor"
 import ACTIVITY_CSS from "./comment-activity.css?raw"
 import THEME from "./theme.css?raw"
-import { APP_KEY } from "./app-keys"
 import { documentFontFaces } from "./document-fonts"
 import { prependToHead } from "./html-head"
 import { CAPTURE } from "./viewport-capture"
@@ -46,6 +45,16 @@ export const KEY_SCROLL = String.raw`function keyScroller(still) {
     targetAt = performance.now();
     scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
   };
+}`
+
+export const APP_KEY = String.raw`function appKey(e, allowed) {
+  if (e.defaultPrevented || e.altKey) return "";
+  const mac = /Macintosh;/.test(navigator.userAgent);
+  const command = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  const pressed = e.key.toLowerCase();
+  const key = pressed === "tab" && e.ctrlKey ? (e.shiftKey ? "previous_tab" : "next_tab")
+    : !command || e.shiftKey ? "" : pressed === "t" ? "new_tab" : pressed === "w" ? "close_tab" : "";
+  return allowed.includes(key) ? key : "";
 }`
 
 export const PALETTE_KEY = String.raw`function paletteKey(e) {
